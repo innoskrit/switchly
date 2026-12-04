@@ -17,7 +17,7 @@ public class OrganizationService {
         this.organizationRepository = organizationRepository;
     }
 
-    public Organization save(String name) {
+    public Organization create(String name) {
         Organization organization = new Organization(UUID.randomUUID(), name);
         return organizationRepository.save(organization);
     }
