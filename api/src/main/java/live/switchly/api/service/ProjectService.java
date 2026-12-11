@@ -6,6 +6,9 @@ import live.switchly.api.model.Organization;
 import live.switchly.api.model.Project;
 import live.switchly.api.repository.EnvironmentRepository;
 import live.switchly.api.repository.ProjectRepository;
+import live.switchly.api.security.CurrentUser;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 
 import java.util.Comparator;

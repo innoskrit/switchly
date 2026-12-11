@@ -8,6 +8,7 @@ public record SignupResponse(
         String name,
         UUID organizationId,
         String organizationName,
-        UUID projectId
+        UUID projectId,
+        String accessToken
 ) {}
 

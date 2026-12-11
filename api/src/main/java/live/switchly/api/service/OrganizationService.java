@@ -3,6 +3,7 @@ package live.switchly.api.service;
 import live.switchly.api.exception.NotFoundException;
 import live.switchly.api.model.Organization;
 import live.switchly.api.repository.OrganizationRepository;
+import live.switchly.api.security.CurrentUser;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -23,6 +24,8 @@ public class OrganizationService {
     }
 
     public Organization findById(UUID id) {
+        CurrentUser currentUser = new CurrentUser();
+        System.out.println(currentUser.id());
         return organizationRepository.findById(id)
                 .orElseThrow(() -> new NotFoundException("Organization " + id + " not found"));
     }

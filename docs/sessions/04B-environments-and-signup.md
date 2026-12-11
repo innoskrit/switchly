@@ -295,8 +295,8 @@ public class Flag {
     @Column(name = "name")
     private String name;
 
-    protected Flag() {
-        // for JPA
+    public Flag() {
+
     }
 
     public Flag(UUID id, UUID organizationId, UUID projectId, String key, String name) {
@@ -399,7 +399,7 @@ public class ProjectService {
     }
 
     public Project create(UUID organizationId, String name) {
-        Organization organization = organizationService.getById(organizationId);  // 404 if it doesn't exist
+        Organization organization = organizationService.findById(organizationId);  // 404 if it doesn't exist
         Project project = projectRepository.save(new Project(UUID.randomUUID(), organization.getId(), name));
 
         for (String key : DEFAULT_ENVIRONMENTS) {
@@ -414,7 +414,7 @@ public class ProjectService {
     }
 
     public List<Project> getAllForOrganization(UUID organizationId) {
-        organizationService.getById(organizationId);  // 404 if it doesn't exist
+        organizationService.findById(organizationId);  // 404 if it doesn't exist
         return projectRepository.findByOrganizationId(organizationId);
     }
 
@@ -496,14 +496,14 @@ public class FlagService {
 
     private final ProjectService projectService;
     private final FlagRepository flagRepository;
-    private final FlagEnvironmentStateRepository stateRepository;
+    private final FlagEnvironmentStateRepository flagEnvironmentStateRepository;
 
     public FlagService(ProjectService projectService,
                        FlagRepository flagRepository,
-                       FlagEnvironmentStateRepository stateRepository) {
+                       FlagEnvironmentStateRepository flagEnvironmentStateRepository) {
         this.projectService = projectService;
         this.flagRepository = flagRepository;
-        this.stateRepository = stateRepository;
+        this.flagEnvironmentStateRepository = flagEnvironmentStateRepository;
     }
 
     public FlagResponse create(UUID projectId, String key, String name) {
@@ -517,7 +517,7 @@ public class FlagService {
 
         // One switch per environment, all OFF. A new flag is never accidentally live.
         for (Environment environment : projectService.getEnvironments(projectId)) {
-            stateRepository.save(new FlagEnvironmentState(
+            flagEnvironmentStateRepository.save(new FlagEnvironmentState(
                     UUID.randomUUID(), flag.getOrganizationId(), flag.getId(), environment.getId(), false));
         }
         return toResponse(flag);
@@ -538,11 +538,11 @@ public class FlagService {
 
     public FlagResponse setEnabled(UUID flagId, UUID environmentId, boolean enabled) {
         Flag flag = findFlag(flagId);  // 404 if the flag doesn't exist
-        FlagEnvironmentState state = stateRepository.findByFlagIdAndEnvironmentId(flagId, environmentId)
+        FlagEnvironmentState state = flagEnvironmentStateRepository.findByFlagIdAndEnvironmentId(flagId, environmentId)
                 .orElseThrow(() -> new NotFoundException("Environment " + environmentId + " not found for flag " + flagId));
 
         state.setEnabled(enabled);
-        stateRepository.save(state);
+        flagEnvironmentStateRepository.save(state);
         return toResponse(flag);
     }
 
@@ -553,7 +553,7 @@ public class FlagService {
 
     // Builds what the API returns: the flag, plus its switch in every environment (dev, staging, prod).
     private FlagResponse toResponse(Flag flag) {
-        List<FlagEnvironmentState> states = stateRepository.findByFlagId(flag.getId());
+        List<FlagEnvironmentState> states = flagEnvironmentStateRepository.findByFlagId(flag.getId());
         List<FlagResponse.EnvironmentState> environments = new ArrayList<>();
 
         for (Environment environment : projectService.getEnvironments(flag.getProjectId())) {
@@ -835,7 +835,7 @@ We use **bcrypt**, a hashing method built for passwords. Two things make it righ
 - It's **slow on purpose** — about a tenth of a second per guess. Nothing for one login; a disaster for an attacker trying billions of guesses.
 - It adds a random **salt** to every hash. Two people with the same password get **different** hashes — you'll see this in Step 17.
 
-Spring has bcrypt ready-made. Add this dependency to `pom.xml`, right after the `postgresql` dependency:
+Spring has bcrypt ready-made. Add this dependency to `pom.xml`, at the end of the `<dependencies>` section:
 
 ```xml
         <dependency>
@@ -1567,7 +1567,7 @@ api/src/main/
 
    ```java
    @GetMapping("/projects/{projectId}/environments")
-   public List<Environment> getEnvironments(@PathVariable UUID projectId) {
+   public List<Environment> getEnvironmentByProjectId(@PathVariable UUID projectId) {
        return projectService.getEnvironments(projectId);
    }
    ```

@@ -29,7 +29,7 @@ public class OrganizationController {
     @PostMapping("/orgs")
     @ResponseStatus(HttpStatus.CREATED)
     public Organization create(@Valid @RequestBody CreateOrganizationRequest request) {
-        return organizationService.save(request.name());
+        return organizationService.create(request.name());
     }
 
     @GetMapping("/orgs")

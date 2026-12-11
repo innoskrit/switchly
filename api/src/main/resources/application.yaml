@@ -9,3 +9,8 @@ spring:
     hibernate:
       ddl-auto: validate
 
+switchly:
+  jwt:
+    secret: mYRyd&ApU#Q$FC2^t2%n$7X}%u$#z3W,@aImOn/.,fj
+    expiry-minutes: 60
+
