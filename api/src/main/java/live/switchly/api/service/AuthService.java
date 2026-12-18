@@ -71,9 +71,9 @@ public class AuthService {
     public LoginResponse login(LoginRequest request) {
         String email = request.email().trim().toLowerCase();
 
-        User user = userRepository.findByEmail(email).orElseThrow(() -> new UnauthorizedException("Invalid email"));
+        User user = userRepository.findByEmail(email).orElseThrow(() -> new UnauthorizedException("Invalid email or password"));
         if(!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
-            throw new UnauthorizedException("Invalid password");
+            throw new UnauthorizedException("Invalid email or password");
         }
 
         String token = tokenService.createToken(user);
@@ -92,5 +92,18 @@ public class AuthService {
             membershipInfo.add(new MeResponse.MembershipInfo(membership.getOrganizationId(), organization.getName(), membership.getRole()));
         }
         return new MeResponse(user.getId(), user.getEmail(), user.getName(), user.isPlatformOwner(), membershipInfo);
+    }
+
+    public MemberResponse addMember(UUID organizationId, AddMemberRequest request) {
+        String email = request.email().trim().toLowerCase();
+        if (userRepository.existsByEmail(email)) {
+            throw new ConflictException("An account with email '" + email + "' already exists");
+        }
+
+        String passwordHash = passwordEncoder.encode(request.password());
+        User user = userRepository.save(new User(UUID.randomUUID(), email, passwordHash, request.name()));
+        membershipRepository.save(new Membership(UUID.randomUUID(), user.getId(), organizationId, request.role()));
+
+        return new MemberResponse(user.getId(), user.getEmail(), user.getName(), organizationId, request.role());
     }
 }

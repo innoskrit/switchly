@@ -3,6 +3,7 @@ package live.switchly.api.controller;
 import live.switchly.api.dto.CreateProjectRequest;
 import live.switchly.api.model.Environment;
 import live.switchly.api.model.Project;
+import live.switchly.api.service.PermissionService;
 import live.switchly.api.service.ProjectService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -22,29 +23,35 @@ import java.util.UUID;
 public class ProjectController {
 
     private final ProjectService projectService;
+    private final PermissionService permissionService;
 
-    public ProjectController(ProjectService projectService) {
+    public ProjectController(ProjectService projectService, PermissionService permissionService) {
         this.projectService = projectService;
+        this.permissionService = permissionService;
     }
 
     @PostMapping("/orgs/{orgId}/projects")
     @ResponseStatus(HttpStatus.CREATED)
     public Project create(@PathVariable UUID orgId, @Valid @RequestBody CreateProjectRequest request) {
+        permissionService.checkOrganizationAdmin(orgId);
         return projectService.create(orgId, request.name());
     }
 
     @GetMapping("/orgs/{orgId}/projects")
     public List<Project> getAllForOrganization(@PathVariable UUID orgId) {
+        permissionService.checkOrganization(orgId);
         return projectService.getAllForOrganization(orgId);
     }
 
     @GetMapping("/projects/{projectId}")
     public Project getById(@PathVariable UUID projectId) {
+        permissionService.checkProject(projectId);
         return projectService.getById(projectId);
     }
 
     @GetMapping("/projects/{projectId}/environments")
     public List<Environment> getEnvironmentByProjectId(@PathVariable UUID projectId) {
+        permissionService.checkProject(projectId);
         return projectService.getEnvironments(projectId);
     }
 }
