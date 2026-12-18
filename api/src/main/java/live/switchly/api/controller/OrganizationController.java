@@ -1,8 +1,12 @@
 package live.switchly.api.controller;
 
-import live.switchly.api.dto.CreateOrganizationRequest;
+import live.switchly.api.dto.AddMemberRequest;
+import live.switchly.api.dto.MemberResponse;
 import live.switchly.api.model.Organization;
+import live.switchly.api.security.CurrentUser;
+import live.switchly.api.service.AuthService;
 import live.switchly.api.service.OrganizationService;
+import live.switchly.api.service.PermissionService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,24 +25,35 @@ import java.util.UUID;
 public class OrganizationController {
 
     private final OrganizationService organizationService;
+    private final AuthService authService;
+    private final PermissionService permissionService;
+    private final CurrentUser currentUser;
 
-    public OrganizationController(OrganizationService organizationService) {
+    public OrganizationController(OrganizationService organizationService,
+                                  AuthService authService,
+                                  PermissionService permissionService,
+                                  CurrentUser currentUser) {
         this.organizationService = organizationService;
-    }
-
-    @PostMapping("/orgs")
-    @ResponseStatus(HttpStatus.CREATED)
-    public Organization create(@Valid @RequestBody CreateOrganizationRequest request) {
-        return organizationService.create(request.name());
+        this.authService = authService;
+        this.permissionService = permissionService;
+        this.currentUser = currentUser;
     }
 
     @GetMapping("/orgs")
-    public List<Organization> getAll() {
-        return organizationService.findAll();
+    public List<Organization> getMine() {
+        return organizationService.findAllForUser(currentUser.id());
     }
 
     @GetMapping("/orgs/{orgId}")
     public Organization getById(@PathVariable UUID orgId) {
+        permissionService.checkOrganization(orgId);
         return organizationService.findById(orgId);
+    }
+
+    @PostMapping("/orgs/{orgId}/members")
+    @ResponseStatus(HttpStatus.CREATED)
+    public MemberResponse addMember(@PathVariable UUID orgId, @Valid @RequestBody AddMemberRequest request) {
+        permissionService.checkOrganizationAdmin(orgId);
+        return authService.addMember(orgId, request);
     }
 }

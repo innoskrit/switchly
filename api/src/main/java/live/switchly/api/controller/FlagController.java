@@ -4,6 +4,7 @@ import live.switchly.api.dto.CreateFlagRequest;
 import live.switchly.api.dto.FlagResponse;
 import live.switchly.api.dto.UpdateFlagStateRequest;
 import live.switchly.api.service.FlagService;
+import live.switchly.api.service.PermissionService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -23,24 +24,29 @@ import java.util.UUID;
 public class FlagController {
 
     private final FlagService flagService;
+    private final PermissionService permissionService;
 
-    public FlagController(FlagService flagService) {
+    public FlagController(FlagService flagService, PermissionService permissionService) {
         this.flagService = flagService;
+        this.permissionService = permissionService;
     }
 
     @PostMapping("/projects/{projectId}/flags")
     @ResponseStatus(HttpStatus.CREATED)
     public FlagResponse create(@PathVariable UUID projectId, @Valid @RequestBody CreateFlagRequest request) {
+        permissionService.checkProject(projectId);
         return flagService.create(projectId, request.key(), request.name());
     }
 
     @GetMapping("/projects/{projectId}/flags")
     public List<FlagResponse> getAllForProject(@PathVariable UUID projectId) {
+        permissionService.checkProject(projectId);
         return flagService.getAllForProject(projectId);
     }
 
     @GetMapping("/flags/{flagId}")
     public FlagResponse getById(@PathVariable UUID flagId) {
+        permissionService.checkFlag(flagId);
         return flagService.getById(flagId);
     }
 
@@ -48,6 +54,7 @@ public class FlagController {
     public FlagResponse setState(@PathVariable UUID flagId,
                                  @PathVariable UUID environmentId,
                                  @Valid @RequestBody UpdateFlagStateRequest request) {
+        permissionService.checkFlag(flagId);
         return flagService.setEnabled(flagId, environmentId, request.enabled());
     }
 }

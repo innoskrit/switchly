@@ -38,4 +38,10 @@ public class GlobalExceptionHandler {
     public ErrorResponse handleUnauthorized(UnauthorizedException e) {
         return ErrorResponse.of("UNAUTHORIZED", e.getMessage());
     }
+
+    @ExceptionHandler(ForbiddenException.class)
+    @ResponseStatus(HttpStatus.FORBIDDEN)
+    public ErrorResponse handleForbidden(ForbiddenException e) {
+        return ErrorResponse.of("FORBIDDEN", e.getMessage());
+    }
 }
