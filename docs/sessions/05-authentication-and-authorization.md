@@ -18,7 +18,7 @@ By the end of this session:
 | Endpoint | Who may call it |
 | --- | --- |
 | `POST /auth/signup`, `POST /auth/login` | Anyone — this is how you get in |
-| `GET /me` | Any logged-in user — tells you who you are |
+| `GET /auth/me` | Any logged-in user — tells you who you are |
 | `GET /orgs` | Any logged-in user — but you only see **your** organizations |
 | Projects, environments, flags, switches | Members of **that** organization only |
 | Create a project, add a teammate | **Admins** of that organization only |
@@ -29,7 +29,6 @@ By the end of this session:
 - Postgres is running (`docker compose up -d` in `infra`), and the reference app is stopped (`docker compose stop api`) so your own app can use port 8080.
 - You have at least **two users from two different companies**, made with signup in 4B — we'll use Riya (Zomato) and Nikhil (Swiggy). If you don't, create them now (Step 1 shows how).
 - **Use Git Bash on Windows** for today's `curl` commands — we'll keep tokens in shell variables, and those work the same in Git Bash, macOS and Linux.
-- Skipped Step 19 of 4B? Add `@Transactional` to `ProjectService.create` and `FlagService.create` now. Today's `AuthService` already has it.
 
 ---
 
@@ -187,6 +186,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtEncoder;
@@ -205,22 +205,25 @@ public class SecurityConfig {
     private String jwtSecret;
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
-        http
-                .csrf(csrf -> csrf.disable())
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
-                .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/signup", "/api/v1/auth/login").permitAll()
-                        .requestMatchers("/error").permitAll()
-                        .anyRequest().authenticated())
+    public SecurityFilterChain securityFilterChain(HttpSecurity httpSecurity) throws Exception {
+        httpSecurity
+                .csrf(AbstractHttpConfigurer::disable)
+                .sessionManagement(
+                        session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS)
+                )
+                .authorizeHttpRequests(auth ->
+                        auth.requestMatchers(HttpMethod.POST, "/api/v1/auth/signup", "/api/v1/auth/login").permitAll()
+                                .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2.jwt(Customizer.withDefaults()));
-        return http.build();
+
+        return httpSecurity.build();
     }
 
     @Bean
     public JwtEncoder jwtEncoder() {
         return new NimbusJwtEncoder(new ImmutableSecret<>(secretKey()));
     }
+
 
     @Bean
     public JwtDecoder jwtDecoder() {
@@ -241,10 +244,9 @@ Now the rules in `securityFilterChain`, line by line:
 
 | Line | Meaning |
 | --- | --- |
-| `csrf(csrf -> csrf.disable())` | CSRF is an attack on websites that log you in with **cookies**. We don't use cookies — our token travels in a header — so this protection doesn't apply. |
+| `csrf(AbstractHttpConfigurer::disable)` | Turns CSRF protection off. CSRF is an attack on websites that log you in with **cookies**. We don't use cookies — our token travels in a header — so this protection doesn't apply. (`AbstractHttpConfigurer::disable` is a short way to write `csrf -> csrf.disable()`.) |
 | `SessionCreationPolicy.STATELESS` | Don't remember anyone between requests. **Every** request must bring its token. |
 | `requestMatchers(HttpMethod.POST, "/api/v1/auth/signup", "/api/v1/auth/login").permitAll()` | Signup and login are open to everyone — otherwise, how would you ever get a token? |
-| `requestMatchers("/error").permitAll()` | When a request fails (say, broken JSON), Spring shows the error through an internal `/error` page. Without this line, a mistake sent to signup would come back as a confusing 401 instead of the real 400. |
 | `anyRequest().authenticated()` | **Every other request needs a valid token.** |
 | `oauth2ResourceServer(oauth2 -> oauth2.jwt(...))` | "To check a token, read it from `Authorization: Bearer …`, verify its signature and expiry." |
 
@@ -360,7 +362,6 @@ public class CurrentUser {
 package live.switchly.api.exception;
 
 public class UnauthorizedException extends RuntimeException {
-
     public UnauthorizedException(String message) {
         super(message);
     }
@@ -468,7 +469,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 }
 ```
 
-Replace `repository/MembershipRepository.java` — `/me` needs a user's memberships:
+Replace `repository/MembershipRepository.java` — `/auth/me` needs a user's memberships:
 
 ```java
 package live.switchly.api.repository;
@@ -480,7 +481,6 @@ import java.util.List;
 import java.util.UUID;
 
 public interface MembershipRepository extends JpaRepository<Membership, UUID> {
-
     List<Membership> findByUserId(UUID userId);
 }
 ```
@@ -492,12 +492,9 @@ Replace the whole file:
 ```java
 package live.switchly.api.service;
 
-import live.switchly.api.dto.LoginRequest;
-import live.switchly.api.dto.LoginResponse;
-import live.switchly.api.dto.MeResponse;
-import live.switchly.api.dto.SignupRequest;
-import live.switchly.api.dto.SignupResponse;
+import live.switchly.api.dto.*;
 import live.switchly.api.exception.ConflictException;
+import live.switchly.api.exception.NotFoundException;
 import live.switchly.api.exception.UnauthorizedException;
 import live.switchly.api.model.Membership;
 import live.switchly.api.model.Organization;
@@ -511,7 +508,6 @@ import live.switchly.api.security.TokenService;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -524,25 +520,21 @@ public class AuthService {
     private final MembershipRepository membershipRepository;
     private final OrganizationService organizationService;
     private final ProjectService projectService;
-    private final TokenService tokenService;
-    private final CurrentUser currentUser;
     private final PasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
+    private final TokenService tokenService;
 
     public AuthService(UserRepository userRepository,
                        MembershipRepository membershipRepository,
                        OrganizationService organizationService,
                        ProjectService projectService,
-                       TokenService tokenService,
-                       CurrentUser currentUser) {
+                       TokenService tokenService) {
         this.userRepository = userRepository;
         this.membershipRepository = membershipRepository;
         this.organizationService = organizationService;
         this.projectService = projectService;
         this.tokenService = tokenService;
-        this.currentUser = currentUser;
     }
 
-    @Transactional
     public SignupResponse signup(SignupRequest request) {
         String email = request.email().trim().toLowerCase();
         if (userRepository.existsByEmail(email)) {
@@ -562,36 +554,36 @@ public class AuthService {
         // 4. A first project, which also creates dev, staging and prod.
         Project project = projectService.create(organization.getId(), "Default Project");
 
-        // 5. A token, so they're logged in straight away.
-        String accessToken = tokenService.createToken(user);
+        String token = tokenService.createToken(user);
 
         return new SignupResponse(user.getId(), user.getEmail(), user.getName(),
-                organization.getId(), organization.getName(), project.getId(), accessToken);
+                organization.getId(), organization.getName(), project.getId(), token);
     }
 
     public LoginResponse login(LoginRequest request) {
         String email = request.email().trim().toLowerCase();
 
-        // Same answer for "no such email" and "wrong password", so nobody can find out which emails have accounts.
-        User user = userRepository.findByEmail(email)
-                .orElseThrow(() -> new UnauthorizedException("Invalid email or password"));
-        if (!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
+        User user = userRepository.findByEmail(email).orElseThrow(() -> new UnauthorizedException("Invalid email or password"));
+        if(!passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new UnauthorizedException("Invalid email or password");
         }
 
-        return new LoginResponse(tokenService.createToken(user), "Bearer", tokenService.getExpirySeconds());
+        String token = tokenService.createToken(user);
+
+        return new LoginResponse(token, "Bearer", tokenService.getExpirySeconds());
     }
 
     public MeResponse me() {
-        User user = userRepository.findById(currentUser.id())
-                .orElseThrow(() -> new UnauthorizedException("This account no longer exists"));
+        CurrentUser currentUser = new CurrentUser();
+        User user = userRepository.findById(currentUser.id()).orElseThrow(() -> new NotFoundException("User not found"));
 
-        List<MeResponse.MembershipInfo> memberships = new ArrayList<>();
-        for (Membership membership : membershipRepository.findByUserId(user.getId())) {
+        List<Membership> membershipList = membershipRepository.findByUserId(currentUser.id());
+        List<MeResponse.MembershipInfo> membershipInfo = new ArrayList<>();
+        for(Membership membership : membershipList) {
             Organization organization = organizationService.findById(membership.getOrganizationId());
-            memberships.add(new MeResponse.MembershipInfo(organization.getId(), organization.getName(), membership.getRole()));
+            membershipInfo.add(new MeResponse.MembershipInfo(membership.getOrganizationId(), organization.getName(), membership.getRole()));
         }
-        return new MeResponse(user.getId(), user.getEmail(), user.getName(), user.isPlatformOwner(), memberships);
+        return new MeResponse(user.getId(), user.getEmail(), user.getName(), user.isPlatformOwner(), membershipInfo);
     }
 }
 ```
@@ -600,7 +592,7 @@ What's new:
 
 | Method | What it does |
 | --- | --- |
-| `signup` | Same five steps as 4B — now with `@Transactional` — plus **step 5**: a token, so a new user is logged in immediately. |
+| `signup` | Same steps as 4B, plus one more at the end: a **token**, so a new user is logged in immediately. |
 | `login` | Finds the user by email, then **`passwordEncoder.matches(typed, storedHash)`** — bcrypt hashes what was typed and compares it with the stored hash. Right → a token. Wrong → 401. |
 | `me` | Reads the user's id from the token (`currentUser.id()`), and returns the user with all their memberships. |
 
@@ -608,28 +600,19 @@ What's new:
 
 ### `controller/AuthController.java`
 
-Replace the whole file. The class mapping becomes `/api/v1`, so it can also hold `/me`:
+Replace the whole file. Next to signup come two new endpoints: `POST /auth/login` and `GET /auth/me`:
 
 ```java
 package live.switchly.api.controller;
 
-import live.switchly.api.dto.LoginRequest;
-import live.switchly.api.dto.LoginResponse;
-import live.switchly.api.dto.MeResponse;
-import live.switchly.api.dto.SignupRequest;
-import live.switchly.api.dto.SignupResponse;
+import live.switchly.api.dto.*;
 import live.switchly.api.service.AuthService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
-import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.bind.annotation.*;
 
 @RestController
-@RequestMapping("/api/v1")
+@RequestMapping("/api/v1/auth")
 public class AuthController {
 
     private final AuthService authService;
@@ -638,13 +621,14 @@ public class AuthController {
         this.authService = authService;
     }
 
-    @PostMapping("/auth/signup")
+    @PostMapping("/signup")
     @ResponseStatus(HttpStatus.CREATED)
     public SignupResponse signup(@Valid @RequestBody SignupRequest request) {
         return authService.signup(request);
     }
 
-    @PostMapping("/auth/login")
+    @PostMapping("/login")
+    @ResponseStatus(HttpStatus.OK)
     public LoginResponse login(@Valid @RequestBody LoginRequest request) {
         return authService.login(request);
     }
@@ -665,7 +649,7 @@ Restart the app.
 ### No token → 401
 
 ```bash
-curl -i http://localhost:8080/api/v1/me
+curl -i http://localhost:8080/api/v1/auth/me
 ```
 
 ```
@@ -724,10 +708,10 @@ echo "$RIYA" | cut -d. -f2 | base64 -d
 
 Readable by anyone. (If `base64` complains about `invalid input` at the end, ignore it — the JSON before the complaint is the payload.) `sub` is Riya's user id; `exp` is when the token stops working, in seconds since 1970.
 
-### `/me` — with the token
+### `/auth/me` — with the token
 
 ```bash
-curl http://localhost:8080/api/v1/me -H "Authorization: Bearer $RIYA"
+curl http://localhost:8080/api/v1/auth/me -H "Authorization: Bearer $RIYA"
 ```
 
 ```json
@@ -749,7 +733,7 @@ The server knows it's Riya — from the token alone.
 Copy your token and change **one letter about five characters from the end** — that's inside the signature. Send it:
 
 ```bash
-curl -i http://localhost:8080/api/v1/me -H "Authorization: Bearer PASTE_THE_CHANGED_TOKEN"
+curl -i http://localhost:8080/api/v1/auth/me -H "Authorization: Bearer PASTE_THE_CHANGED_TOKEN"
 ```
 
 ```
@@ -836,7 +820,7 @@ When the answer is no, which status code?
 
 ---
 
-## Step 12 — `AccessService`: one place for every permission
+## Step 12 — `PermissionService`: one place for every permission
 
 ### A new exception: `exception/ForbiddenException.java`
 
@@ -844,7 +828,6 @@ When the answer is no, which status code?
 package live.switchly.api.exception;
 
 public class ForbiddenException extends RuntimeException {
-
     public ForbiddenException(String message) {
         super(message);
     }
@@ -876,7 +859,6 @@ import java.util.Optional;
 import java.util.UUID;
 
 public interface MembershipRepository extends JpaRepository<Membership, UUID> {
-
     List<Membership> findByUserId(UUID userId);
 
     boolean existsByUserIdAndOrganizationId(UUID userId, UUID organizationId);
@@ -888,14 +870,13 @@ public interface MembershipRepository extends JpaRepository<Membership, UUID> {
 - `existsByUserIdAndOrganizationId` → _"is this user a member of this organization?"_
 - `findByUserIdAndOrganizationId` → _"…and if so, with which role?"_
 
-### New: `service/AccessService.java`
+### New: `service/PermissionService.java`
 
 ```java
 package live.switchly.api.service;
 
 import live.switchly.api.exception.ForbiddenException;
 import live.switchly.api.exception.NotFoundException;
-import live.switchly.api.exception.UnauthorizedException;
 import live.switchly.api.model.Flag;
 import live.switchly.api.model.Membership;
 import live.switchly.api.model.Project;
@@ -914,22 +895,22 @@ import java.util.UUID;
 // Not a member of the organization → 404, exactly as if it didn't exist.
 // A member, but not allowed to do this → 403.
 @Service
-public class AccessService {
+public class PermissionService {
 
+    private final MembershipRepository membershipRepository;
     private final CurrentUser currentUser;
     private final UserRepository userRepository;
-    private final MembershipRepository membershipRepository;
     private final ProjectRepository projectRepository;
     private final FlagRepository flagRepository;
 
-    public AccessService(CurrentUser currentUser,
-                         UserRepository userRepository,
-                         MembershipRepository membershipRepository,
-                         ProjectRepository projectRepository,
-                         FlagRepository flagRepository) {
+    public PermissionService(MembershipRepository membershipRepository,
+                             CurrentUser currentUser,
+                             UserRepository userRepository,
+                             ProjectRepository projectRepository,
+                             FlagRepository flagRepository) {
+        this.membershipRepository = membershipRepository;
         this.currentUser = currentUser;
         this.userRepository = userRepository;
-        this.membershipRepository = membershipRepository;
         this.projectRepository = projectRepository;
         this.flagRepository = flagRepository;
     }
@@ -964,11 +945,11 @@ public class AccessService {
         }
     }
 
-    public void checkPlatformOwner() {
+    public void isPlatformOwner() {
         User user = userRepository.findById(currentUser.id())
-                .orElseThrow(() -> new UnauthorizedException("This account no longer exists"));
+                .orElseThrow(() -> new NotFoundException("The account doesn't exist"));
         if (!user.isPlatformOwner()) {
-            throw new ForbiddenException("Only the Switchly team can do this");
+            throw new ForbiddenException("Only Switchly team can have access to this.");
         }
     }
 
@@ -984,7 +965,7 @@ public class AccessService {
 | `checkOrganizationAdmin(orgId)` | An **admin** of the organization | 404 if not a member, **403** if a member but not an admin |
 | `checkProject(projectId)` | Any member of the project's organization | 404 |
 | `checkFlag(flagId)` | Any member of the flag's organization | 404 |
-| `checkPlatformOwner()` | The Switchly team (`platform_owner = true`) | 403 |
+| `isPlatformOwner()` | The Switchly team (`platform_owner = true`) | 403 |
 
 Look closely at `checkProject` and `checkFlag`. A project that **doesn't exist** and a project that belongs to **another company** throw **exactly the same** exception, with exactly the same message. From the outside, the two cases are impossible to tell apart. That's the point.
 
@@ -1042,17 +1023,9 @@ public record MemberResponse(
 ) {}
 ```
 
-In `AuthService`, add two imports:
+In `AuthService`, add this method at the end of the class. (No new imports: `import live.switchly.api.dto.*;` at the top already covers both new DTOs.)
 
 ```java
-import live.switchly.api.dto.AddMemberRequest;
-import live.switchly.api.dto.MemberResponse;
-```
-
-and this method, at the end of the class:
-
-```java
-    @Transactional
     public MemberResponse addMember(UUID organizationId, AddMemberRequest request) {
         String email = request.email().trim().toLowerCase();
         if (userRepository.existsByEmail(email)) {
@@ -1067,13 +1040,13 @@ and this method, at the end of the class:
     }
 ```
 
-It's signup without the new organization: a user, and a membership in an **existing** organization, with the role the admin chose. Notice it doesn't check **who** is calling — that's the controller's job, with `AccessService`, in the next step.
+It's signup without the new organization: a user, and a membership in an **existing** organization, with the role the admin chose. Notice it doesn't check **who** is calling — that's the controller's job, with `PermissionService`, in the next step.
 
 ---
 
 ## Step 14 — Every endpoint checks first
 
-Now each controller method starts with **one line**: an access check. If the check fails, it throws, and the method never reaches the service.
+Now each controller method starts with **one line**: a permission check. If the check fails, it throws, and the method never reaches the service.
 
 ### `service/OrganizationService.java`
 
@@ -1110,9 +1083,9 @@ public class OrganizationService {
         return organizationRepository.save(organization);
     }
 
-    public Organization findById(UUID id) {
-        return organizationRepository.findById(id)
-                .orElseThrow(() -> new NotFoundException("Organization " + id + " not found"));
+    public Organization findById(UUID organizationId) {
+        return organizationRepository.findById(organizationId)
+                .orElseThrow(() -> new NotFoundException("Organization " + organizationId + " not found"));
     }
 
     public List<Organization> findAll() {
@@ -1140,9 +1113,9 @@ import live.switchly.api.dto.AddMemberRequest;
 import live.switchly.api.dto.MemberResponse;
 import live.switchly.api.model.Organization;
 import live.switchly.api.security.CurrentUser;
-import live.switchly.api.service.AccessService;
 import live.switchly.api.service.AuthService;
 import live.switchly.api.service.OrganizationService;
+import live.switchly.api.service.PermissionService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -1162,16 +1135,16 @@ public class OrganizationController {
 
     private final OrganizationService organizationService;
     private final AuthService authService;
-    private final AccessService accessService;
+    private final PermissionService permissionService;
     private final CurrentUser currentUser;
 
     public OrganizationController(OrganizationService organizationService,
                                   AuthService authService,
-                                  AccessService accessService,
+                                  PermissionService permissionService,
                                   CurrentUser currentUser) {
         this.organizationService = organizationService;
         this.authService = authService;
-        this.accessService = accessService;
+        this.permissionService = permissionService;
         this.currentUser = currentUser;
     }
 
@@ -1182,14 +1155,14 @@ public class OrganizationController {
 
     @GetMapping("/orgs/{orgId}")
     public Organization getById(@PathVariable UUID orgId) {
-        accessService.checkOrganization(orgId);
+        permissionService.checkOrganization(orgId);
         return organizationService.findById(orgId);
     }
 
     @PostMapping("/orgs/{orgId}/members")
     @ResponseStatus(HttpStatus.CREATED)
     public MemberResponse addMember(@PathVariable UUID orgId, @Valid @RequestBody AddMemberRequest request) {
-        accessService.checkOrganizationAdmin(orgId);
+        permissionService.checkOrganizationAdmin(orgId);
         return authService.addMember(orgId, request);
     }
 }
@@ -1212,7 +1185,7 @@ package live.switchly.api.controller;
 import live.switchly.api.dto.CreateProjectRequest;
 import live.switchly.api.model.Environment;
 import live.switchly.api.model.Project;
-import live.switchly.api.service.AccessService;
+import live.switchly.api.service.PermissionService;
 import live.switchly.api.service.ProjectService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -1232,35 +1205,35 @@ import java.util.UUID;
 public class ProjectController {
 
     private final ProjectService projectService;
-    private final AccessService accessService;
+    private final PermissionService permissionService;
 
-    public ProjectController(ProjectService projectService, AccessService accessService) {
+    public ProjectController(ProjectService projectService, PermissionService permissionService) {
         this.projectService = projectService;
-        this.accessService = accessService;
+        this.permissionService = permissionService;
     }
 
     @PostMapping("/orgs/{orgId}/projects")
     @ResponseStatus(HttpStatus.CREATED)
     public Project create(@PathVariable UUID orgId, @Valid @RequestBody CreateProjectRequest request) {
-        accessService.checkOrganizationAdmin(orgId);
+        permissionService.checkOrganizationAdmin(orgId);
         return projectService.create(orgId, request.name());
     }
 
     @GetMapping("/orgs/{orgId}/projects")
     public List<Project> getAllForOrganization(@PathVariable UUID orgId) {
-        accessService.checkOrganization(orgId);
+        permissionService.checkOrganization(orgId);
         return projectService.getAllForOrganization(orgId);
     }
 
     @GetMapping("/projects/{projectId}")
     public Project getById(@PathVariable UUID projectId) {
-        accessService.checkProject(projectId);
+        permissionService.checkProject(projectId);
         return projectService.getById(projectId);
     }
 
     @GetMapping("/projects/{projectId}/environments")
     public List<Environment> getEnvironmentByProjectId(@PathVariable UUID projectId) {
-        accessService.checkProject(projectId);
+        permissionService.checkProject(projectId);
         return projectService.getEnvironments(projectId);
     }
 }
@@ -1276,8 +1249,8 @@ package live.switchly.api.controller;
 import live.switchly.api.dto.CreateFlagRequest;
 import live.switchly.api.dto.FlagResponse;
 import live.switchly.api.dto.UpdateFlagStateRequest;
-import live.switchly.api.service.AccessService;
 import live.switchly.api.service.FlagService;
+import live.switchly.api.service.PermissionService;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -1297,29 +1270,29 @@ import java.util.UUID;
 public class FlagController {
 
     private final FlagService flagService;
-    private final AccessService accessService;
+    private final PermissionService permissionService;
 
-    public FlagController(FlagService flagService, AccessService accessService) {
+    public FlagController(FlagService flagService, PermissionService permissionService) {
         this.flagService = flagService;
-        this.accessService = accessService;
+        this.permissionService = permissionService;
     }
 
     @PostMapping("/projects/{projectId}/flags")
     @ResponseStatus(HttpStatus.CREATED)
     public FlagResponse create(@PathVariable UUID projectId, @Valid @RequestBody CreateFlagRequest request) {
-        accessService.checkProject(projectId);
+        permissionService.checkProject(projectId);
         return flagService.create(projectId, request.key(), request.name());
     }
 
     @GetMapping("/projects/{projectId}/flags")
     public List<FlagResponse> getAllForProject(@PathVariable UUID projectId) {
-        accessService.checkProject(projectId);
+        permissionService.checkProject(projectId);
         return flagService.getAllForProject(projectId);
     }
 
     @GetMapping("/flags/{flagId}")
     public FlagResponse getById(@PathVariable UUID flagId) {
-        accessService.checkFlag(flagId);
+        permissionService.checkFlag(flagId);
         return flagService.getById(flagId);
     }
 
@@ -1327,7 +1300,7 @@ public class FlagController {
     public FlagResponse setState(@PathVariable UUID flagId,
                                  @PathVariable UUID environmentId,
                                  @Valid @RequestBody UpdateFlagStateRequest request) {
-        accessService.checkFlag(flagId);
+        permissionService.checkFlag(flagId);
         return flagService.setEnabled(flagId, environmentId, request.enabled());
     }
 }
@@ -1464,8 +1437,8 @@ New: `controller/AdminController.java`
 package live.switchly.api.controller;
 
 import live.switchly.api.model.Organization;
-import live.switchly.api.service.AccessService;
 import live.switchly.api.service.OrganizationService;
+import live.switchly.api.service.PermissionService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -1478,16 +1451,16 @@ import java.util.List;
 public class AdminController {
 
     private final OrganizationService organizationService;
-    private final AccessService accessService;
+    private final PermissionService permissionService;
 
-    public AdminController(OrganizationService organizationService, AccessService accessService) {
+    public AdminController(OrganizationService organizationService, PermissionService permissionService) {
         this.organizationService = organizationService;
-        this.accessService = accessService;
+        this.permissionService = permissionService;
     }
 
     @GetMapping("/orgs")
     public List<Organization> getAllOrganizations() {
-        accessService.checkPlatformOwner();
+        permissionService.isPlatformOwner();
         return organizationService.findAll();
     }
 }
@@ -1503,7 +1476,7 @@ curl -i http://localhost:8080/api/v1/admin/orgs -H "Authorization: Bearer $RIYA"
 
 ```
 HTTP/1.1 403
-{"error":{"code":"FORBIDDEN","message":"Only the Switchly team can do this"}}
+{"error":{"code":"FORBIDDEN","message":"Only Switchly team can have access to this."}}
 ```
 
 Now make yourself a member of the Switchly team. First, sign up like anyone else — you get an organization called "Switchly":
@@ -1532,7 +1505,7 @@ curl http://localhost:8080/api/v1/admin/orgs -H "Authorization: Bearer $ADMIN"
 [{"id":"…","name":"Old Org From Session 3"},{"id":"…","name":"Zomato"},{"id":"…","name":"Swiggy"},{"id":"…","name":"Meesho"},{"id":"…","name":"Switchly"}]
 ```
 
-**Every** company, including the old one with no members. And you didn't need a new token: `checkPlatformOwner` reads `platform_owner` from the database on every request, not from the token.
+**Every** company, including the old one with no members. And you didn't need a new token: `isPlatformOwner` reads `platform_owner` from the database on every request, not from the token.
 
 Two things worth noticing:
 
@@ -1548,7 +1521,7 @@ Two things worth noticing:
 | | Files |
 | --- | --- |
 | **New package `security`** | `SecurityConfig`, `TokenService`, `CurrentUser` |
-| **New service** | `AccessService` |
+| **New service** | `PermissionService` |
 | **New controller** | `AdminController` |
 | **New DTOs** | `LoginRequest`, `LoginResponse`, `MeResponse`, `AddMemberRequest`, `MemberResponse` |
 | **New exceptions** | `UnauthorizedException` (401), `ForbiddenException` (403) |
@@ -1566,10 +1539,10 @@ Two things worth noticing:
 api/src/main/java/live/switchly/api/
 ├── controller/
 │   ├── AdminController.java               ← new
-│   ├── AuthController.java                ← changed: login, /me
-│   ├── FlagController.java                ← changed: access checks
+│   ├── AuthController.java                ← changed: login, /auth/me
+│   ├── FlagController.java                ← changed: permission checks
 │   ├── OrganizationController.java        ← changed: mine only, members, no POST /orgs
-│   └── ProjectController.java             ← changed: access checks
+│   └── ProjectController.java             ← changed: permission checks
 ├── dto/
 │   ├── AddMemberRequest.java              ← new
 │   ├── LoginRequest.java                  ← new
@@ -1590,9 +1563,9 @@ api/src/main/java/live/switchly/api/
 │   ├── SecurityConfig.java
 │   └── TokenService.java
 └── service/
-    ├── AccessService.java                 ← new
     ├── AuthService.java                   ← changed: login, me, addMember
-    └── OrganizationService.java           ← changed: findAllForUser
+    ├── OrganizationService.java           ← changed: findAllForUser
+    └── PermissionService.java             ← new
 ```
 
 ---
@@ -1622,15 +1595,15 @@ api/src/main/java/live/switchly/api/
 | --- | --- |
 | Every request — even signup — answers **401** with `WWW-Authenticate: Basic realm="Realm"` | Spring Security is on, but your `SecurityConfig` isn't being used. Check it has `@Configuration`, the method has `@Bean`, and the file is inside `live.switchly.api` (in the `security` package). |
 | Maven can't find `spring-boot-starter-oauth2-resource-server` | That's the old name. In Spring Boot 4 it's `spring-boot-starter-security-oauth2-resource-server` (Step 3). |
-| Login or signup answers **500**, and the log says `The secret length must be at least 256 bits` | Your `switchly.jwt.secret` is too short. Make it at least 32 characters. |
+| Login or signup answers **401** with an empty body, and the app's log says `The secret length must be at least 256 bits` | Your `switchly.jwt.secret` is too short. Make it at least 32 characters. (It's really a server error, but Spring shows errors through an internal `/error` page, and that page needs a token too — so you see 401.) |
 | **401** with `Invalid signature` | The token was changed or copied wrong — or the app restarted with a **different** secret. Log in again. |
 | **401** with `Jwt expired at …` | Your token is older than `expiry-minutes`. Log in again and update your variable (`RIYA=…`). |
 | **401** with `Malformed payload` or `Bearer token is malformed` | Part of the token is missing or changed — usually a bad copy-paste. Copy the whole `accessToken` value, without the quotes. |
 | **401** with just `WWW-Authenticate: Bearer resource_metadata=…`, although you sent a token | The server didn't see a token. Check the header is exactly `Authorization: Bearer <token>` — with the word `Bearer` and one space — and that the variable isn't empty: `echo $RIYA`. |
-| A mistake in a signup or login request (like broken JSON) answers **401** instead of **400** | You missed `.requestMatchers("/error").permitAll()` in `SecurityConfig`. |
-| **404** for something you're sure exists | You're not a member of its organization. Check who you are: `curl …/me -H "Authorization: Bearer $RIYA"`. |
+| Signup or login answers **401** with an empty body, although the email and password are right | Your JSON is broken — a missing quote, comma or `}`. Spring reports it through its internal `/error` page, which needs a token too, so you see 401 instead of 400. Fix the JSON. |
+| **404** for something you're sure exists | You're not a member of its organization. Check who you are: `curl …/auth/me -H "Authorization: Bearer $RIYA"`. |
 | **403** `Only an admin of this organization can do this` | You're logged in as a developer. Use an admin's token. |
-| **403** `Only the Switchly team can do this` | Your user's `platform_owner` is false. Run the `UPDATE` in Step 17. |
+| **403** `Only Switchly team can have access to this.` | Your user's `platform_owner` is false. Run the `UPDATE` in Step 17. |
 | `GET /orgs` returns `[]` | This user isn't a member of any organization. |
 | **405** on `POST /orgs` | That endpoint is gone. Organizations are created by `POST /auth/signup`. |
 | `APPLICATION FAILED TO START` … `required a bean of type '…JwtEncoder' that could not be found` | The `jwtEncoder` method in `SecurityConfig` is missing `@Bean` (or `SecurityConfig` is missing `@Configuration`). |
@@ -1647,7 +1620,7 @@ api/src/main/java/live/switchly/api/
    In `MembershipRepository`:
 
    ```java
-   List<Membership> findByOrganizationId(UUID organizationId);
+   List<Membership> findAllByOrganizationId(UUID organizationId);
    ```
 
    In `AuthService`:
@@ -1655,7 +1628,7 @@ api/src/main/java/live/switchly/api/
    ```java
    public List<MemberResponse> getMembers(UUID organizationId) {
        List<MemberResponse> members = new ArrayList<>();
-       for (Membership membership : membershipRepository.findByOrganizationId(organizationId)) {
+       for (Membership membership : membershipRepository.findAllByOrganizationId(organizationId)) {
            User user = userRepository.findById(membership.getUserId()).orElseThrow();
            members.add(new MemberResponse(user.getId(), user.getEmail(), user.getName(), organizationId, membership.getRole()));
        }
@@ -1668,7 +1641,7 @@ api/src/main/java/live/switchly/api/
    ```java
    @GetMapping("/orgs/{orgId}/members")
    public List<MemberResponse> getMembers(@PathVariable UUID orgId) {
-       accessService.checkOrganization(orgId);
+       permissionService.checkOrganization(orgId);
        return authService.getMembers(orgId);
    }
    ```
@@ -1676,7 +1649,7 @@ api/src/main/java/live/switchly/api/
    Riya and Arjun both see `riya@zomato.com (TENANT_ADMIN)` and `arjun@zomato.com (TENANT_DEVELOPER)`. Nikhil gets 404.
    </details>
 
-2. **Watch a token expire.** Set `expiry-minutes: 1`, restart, log in, and call `/me` every 30 seconds. When does it start answering 401? (Hint: it's not exactly 1 minute.) Put it back to 60 afterwards.
+2. **Watch a token expire.** Set `expiry-minutes: 1`, restart, log in, and call `/auth/me` every 30 seconds. When does it start answering 401? (Hint: it's not exactly 1 minute.) Put it back to 60 afterwards.
 
    <details>
    <summary>Answer</summary>
@@ -1697,7 +1670,7 @@ api/src/main/java/live/switchly/api/
 ## Checkpoint
 
 - ✅ Without a token, every endpoint except signup and login answers **401**.
-- ✅ `POST /auth/login` returns a token; `/me` with that token knows who you are.
+- ✅ `POST /auth/login` returns a token; `/auth/me` with that token knows who you are.
 - ✅ You can decode a token's payload, and you've seen a changed token rejected.
 - ✅ Nikhil gets **404** for anything of Zomato's — the same answer as for something that doesn't exist.
 - ✅ Arjun (developer) can create and switch flags, but gets **403** creating a project.
